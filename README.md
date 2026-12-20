@@ -2,6 +2,10 @@
 
 # NetMole Firmware
 
+[![Release](https://img.shields.io/github/v/release/ATOMNFT/NetMole)](https://github.com/ATOMNFT/NetMole/releases/latest)
+
+**Current stable release: v1.0.1** · [Installation](INSTALLATION.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+
 A Wi-Fi passive monitoring and deauth tool for the **ESP32-2432S028 (CYD)** — featuring an animated mole mascot, per-AP PCAP capture, EAPOL handshake logging, probe request logging, suspicious/evil-twin AP detection, and optional periodic deauth bursting. 
 
 <br>
@@ -59,7 +63,7 @@ A Wi-Fi passive monitoring and deauth tool for the **ESP32-2432S028 (CYD)** — 
 - Creates two separate PCAP files per discovered AP:
   - `SSID_BSSID_beacon.pcap` — first beacon frame
   - `SSID_BSSID_eapol.pcap` — WPA/WPA2 4-way handshake packets
-- EAPOL files are Hashcat-ready for offline password auditing
+- EAPOL files contain captured frames; completeness and compatibility with analysis tools are not guaranteed
 - EAPOL logging can be toggled independently in `config.h`
 
 ### Probe Request Logging
@@ -69,7 +73,7 @@ A Wi-Fi passive monitoring and deauth tool for the **ESP32-2432S028 (CYD)** — 
 
 ### Suspicious / Evil-Twin Detection
 - Flags APs whose SSID matches a configurable watchlist (honeypots, common rogue AP names)
-- Detects evil-twin APs — same SSID as a known AP but a different BSSID
+- Flags matching SSIDs with different BSSIDs as possible evil twins; mesh networks and legitimate multi-AP deployments can also trigger this heuristic
 - Logged to `/suspicious.txt` on SD (`Reason, SSID, BSSID, Channel, RSSI`)
 - Evil-twin entries are clearly labeled `(Evil-Twin)` in the log
 - Triggers the red alert flash on detection
@@ -83,7 +87,10 @@ A Wi-Fi passive monitoring and deauth tool for the **ESP32-2432S028 (CYD)** — 
 
 ### Display & UI
 - 320x240 TFT info panel with live State, AP count, Mode, SD status, and TX count
-- Footer shows the most active AP and its live packet count
+- Footer shows the last learned AP SSID, briefly displays event callouts, then returns to the AP display.
+- Unique suspicious AP count appears beneath APs.
+- Diggler header displays the current dwell reason.
+- INFO header rotates New, Sus, Prb and Trs session findings at the configurable `INFO_ROTATE_MS` interval.
 - Boot splash screen with configurable display duration (0 = skip)
 - Animated mole mascot (Diggler) reflects current state:
 
