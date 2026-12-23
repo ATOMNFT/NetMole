@@ -100,6 +100,13 @@ static const int MOLE_Y = MOLE_PANEL_Y + 42;
 #include "config.h"
 
 // ============================================================
+// Forward declarations for Arduino's automatic prototype generation
+// ============================================================
+struct APRecord;
+const APRecord* getLastLearnedAP();
+const APRecord* getMostActiveAP();
+
+// ============================================================
 // Debug counters
 // ============================================================
 volatile uint32_t g_rxCount   = 0;
