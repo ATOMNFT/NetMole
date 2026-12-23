@@ -16,6 +16,23 @@ A Wi-Fi passive monitoring and deauth tool for the **ESP32-2432S028 (CYD)** — 
 
 ---
 
+## Channel Activity Heat Score
+
+Hardware-tested on the ESP32-2432S028R (CYD). The display shows recent, relative frame activity across channels 1–13 beneath Diggler, including during Resting.
+
+<table>
+  <tr>
+    <td align="center"><img src="Images/channel-activity-full.webp" alt="NetMole full display with channel activity graph" width="300"></td>
+    <td align="center"><img src="Images/channel-activity-closeup.webp" alt="Close-up of the channel activity graph" width="300"></td>
+  </tr>
+  <tr>
+    <td align="center">Full interface</td>
+    <td align="center">Channel activity close-up</td>
+  </tr>
+</table>
+
+---
+
 <details>
   <summary>A rundown of the Hardware</summary>
   
