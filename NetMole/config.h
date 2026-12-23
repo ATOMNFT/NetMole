@@ -14,6 +14,12 @@ const unsigned long  ANIM_INTERVAL_MS           = 2000;   // Mole left/right ani
 const unsigned long  UI_REFRESH_MS              = 250;    // Info panel refresh rate (ms)
 const unsigned long  INFO_ROTATE_MS            = 2500;   // Top-right Session Findings rotation interval (ms)
 
+// ---- Channel Activity Heat Score (display only) ----
+const bool           CHANNEL_HEAT_ENABLED        = true;   // Show the 13-channel activity graph
+const unsigned long  CHANNEL_HEAT_REFRESH_MS     = 750;    // Graph refresh interval (ms)
+const unsigned long  CHANNEL_HEAT_HALF_LIFE_MS   = 45000;  // Unsampled scores halve after this time (ms)
+const uint32_t       CHANNEL_HEAT_FULL_SCALE_FPS = 100;    // Observed frames/sec for a full bar
+
 // ---- Channel sweep ----
 const unsigned long  SWEEP_HOP_MS               = 600;    // Dwell time per channel during active sweep (ms)
 const unsigned long  REST_SWEEP_HOP_MS          = 3000;   // Dwell time per channel while Resting (ms)

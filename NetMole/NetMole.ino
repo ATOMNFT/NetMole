@@ -26,6 +26,7 @@
       Red forward   = Alert (packet logged or suspicious AP detected)
       Orange        = Deauth burst in progress
   - Info panel shows State, AP count (with sus count), Mode, SD status, and deauth TX count
+  - Channel Activity Heat Score: recent, time-normalized passive frame activity across channels 1-13
   - Number of suspicious APs found displayed under APs: count
   - Top panel header shows Diggler’s current dwell reason live (e.g. Sweep, Dig, Rest, Treasure, Blast)
   - Top-right INFO header rotates live Session Findings (New, Sus, Prb, Trs) at a configurable interval set in config.h
@@ -52,6 +53,9 @@
 #include <SD.h>
 #include <FS.h>
 #include <ctype.h>
+#include <math.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
 
 
 #include "netmole-splash.h"
@@ -94,6 +98,13 @@ static const int MOLE_X = MOLE_PANEL_X + 40;
 static const int MOLE_Y = MOLE_PANEL_Y + 42;
 
 #include "config.h"
+
+// ============================================================
+// Forward declarations for Arduino's automatic prototype generation
+// ============================================================
+struct APRecord;
+const APRecord* getLastLearnedAP();
+const APRecord* getMostActiveAP();
 
 // ============================================================
 // Debug counters
@@ -155,6 +166,89 @@ unsigned long lastDeauthMs = 0;  // Tracks when the last deauth burst fired
 uint8_t currentChannel = FIRST_CHANNEL;
 bool stickyChannelActive = false;
 bool scanFlip = false;
+
+// ============================================================
+// Channel Activity Heat Score (passive display only)
+// ============================================================
+static const uint8_t HEAT_CHANNELS = 13;
+static const uint32_t HEAT_MIN_SAMPLE_MS = 100;
+static_assert(CHANNEL_HEAT_REFRESH_MS > 0, "Heat refresh must be positive");
+static_assert(CHANNEL_HEAT_HALF_LIFE_MS > 0, "Heat half-life must be positive");
+static_assert(CHANNEL_HEAT_FULL_SCALE_FPS > 0, "Heat full scale must be positive");
+
+// The Wi-Fi task only increments aggregate counters. The Arduino loop
+// owns observation times, scores and all TFT drawing. No payload is inspected.
+static portMUX_TYPE heatMux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t heatFrames[HEAT_CHANNELS + 1] = {};
+static uint32_t heatListenMs[HEAT_CHANNELS + 1] = {};
+static float heatScore[HEAT_CHANNELS + 1] = {};
+static unsigned long heatAccountMs = 0;
+static unsigned long heatRefreshMs = 0;
+static bool heatStarted = false;
+
+void countChannelHeat(uint8_t ch) {
+  if (!CHANNEL_HEAT_ENABLED || ch < 1 || ch > HEAT_CHANNELS) return;
+  portENTER_CRITICAL(&heatMux);
+  if (heatFrames[ch] < UINT32_MAX) ++heatFrames[ch];
+  portEXIT_CRITICAL(&heatMux);
+}
+
+void startChannelHeat() {
+  if (!CHANNEL_HEAT_ENABLED) return;
+  portENTER_CRITICAL(&heatMux);
+  memset(heatFrames, 0, sizeof(heatFrames));
+  portEXIT_CRITICAL(&heatMux);
+  heatAccountMs = heatRefreshMs = millis();
+  heatStarted = true;
+}
+
+// Account for time spent listening before switching away from a channel.
+void accountChannelHeatTime(unsigned long now) {
+  if (!CHANNEL_HEAT_ENABLED || !heatStarted) return;
+  if (currentChannel >= 1 && currentChannel <= HEAT_CHANNELS) {
+    heatListenMs[currentChannel] += now - heatAccountMs;
+  }
+  heatAccountMs = now;
+}
+
+// Scale observed frames/sec to 0-100. Unsampled channels fade over time.
+// This is a relative frame-activity indicator, not measured RF utilization.
+float channelHeatValue(uint32_t frames, uint32_t listenMs) {
+  if (listenMs == 0) return 0.0f;
+  const float score = (100000.0f * frames) /
+                      (float(listenMs) * CHANNEL_HEAT_FULL_SCALE_FPS);
+  return score > 100.0f ? 100.0f : score;
+}
+
+bool updateChannelHeat(unsigned long now) {
+  if (!CHANNEL_HEAT_ENABLED || !heatStarted) return false;
+  accountChannelHeatTime(now);
+  const unsigned long elapsed = now - heatRefreshMs;
+  if (elapsed < CHANNEL_HEAT_REFRESH_MS) return false;
+  heatRefreshMs = now;
+
+  const float decay = powf(0.5f, float(elapsed) / CHANNEL_HEAT_HALF_LIFE_MS);
+  uint32_t frames[HEAT_CHANNELS + 1] = {};
+  // Only consume counters with enough listening time for a useful sample.
+  portENTER_CRITICAL(&heatMux);
+  for (uint8_t ch = 1; ch <= HEAT_CHANNELS; ++ch) {
+    if (heatListenMs[ch] >= HEAT_MIN_SAMPLE_MS) {
+      frames[ch] = heatFrames[ch];
+      heatFrames[ch] = 0;
+    }
+  }
+  portEXIT_CRITICAL(&heatMux);
+
+  for (uint8_t ch = 1; ch <= HEAT_CHANNELS; ++ch) {
+    if (heatListenMs[ch] >= HEAT_MIN_SAMPLE_MS) {
+      heatScore[ch] = channelHeatValue(frames[ch], heatListenMs[ch]);
+      heatListenMs[ch] = 0;
+    } else {
+      heatScore[ch] *= decay;
+    }
+  }
+  return true;
+}
 
 // ============================================================
 // SD / PCAP
@@ -465,8 +559,10 @@ void setWiFiChannel(uint8_t ch) {
   if (ch < FIRST_CHANNEL) ch = FIRST_CHANNEL;
   if (ch > LAST_CHANNEL) ch = LAST_CHANNEL;
 
+  accountChannelHeatTime(millis());  // Close the previous passive observation interval
   esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
   currentChannel = ch;
+  if (heatStarted) heatAccountMs = millis();  // Exclude the channel-switch call itself
 }
 
 void engageStickyDwell(uint8_t channel) {
@@ -591,6 +687,43 @@ void drawMole(MoleFrame frame) {
   tft.fillRect(MOLE_X, MOLE_Y, MOLE_W, MOLE_H, TFT_BLACK);
   pushBrightSprite(MOLE_X, MOLE_Y, img, SPRITE_BRIGHTNESS);
   lastDrawnFrame = frame;
+}
+
+// ============================================================
+// Channel Activity Heat Score graph (below Diggler)
+// ============================================================
+void drawChannelHeat() {
+  if (!CHANNEL_HEAT_ENABLED) return;
+
+  // The sprite ends at y=174; the graph stays inside the left panel,
+  // above the footer divider at y=224. Two-digit labels fit the 12px pitch.
+  const int x0 = MOLE_PANEL_X + 7;
+  const int titleY = MOLE_Y + MOLE_H + 4;
+  const int top = titleY + 12;
+  const int height = 19;
+  const int bottom = top + height;
+  const int pitch = 12;
+  const int barW = 9;
+
+  tft.setTextSize(1);
+  tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  tft.setCursor(x0, titleY);
+  tft.print("Channel Activity");
+
+  for (uint8_t ch = 1; ch <= HEAT_CHANNELS; ++ch) {
+    const int x = x0 + (ch - 1) * pitch;
+    const float score = heatScore[ch];
+    const int filled = int(score * height / 100.0f + 0.5f);
+    const uint16_t color = score >= 70.0f ? TFT_RED :
+                           score >= 35.0f ? TFT_YELLOW : TFT_GREEN;
+    // Paint only the bar area; never erase the sprite or adjacent panel.
+    if (filled < height) tft.fillRect(x, top, barW, height - filled, TFT_DARKGREY);
+    if (filled > 0) tft.fillRect(x, bottom - filled, barW, filled, color);
+
+    tft.setTextColor(ch == currentChannel ? TFT_YELLOW : TFT_WHITE, TFT_BLACK);
+    tft.setCursor(x + (ch < 10 ? 1 : -1), bottom + 3);
+    tft.print(ch);
+  }
 }
 
 // ============================================================
@@ -733,6 +866,7 @@ void fullRedraw() {
   drawHeader();
   drawStatus();
   drawMole(currentFrame);
+  drawChannelHeat();
   drawInfo();
   drawFooterSSID();
 }
@@ -827,6 +961,14 @@ bool parseBeacon(const uint8_t* payload, uint16_t len, uint8_t* outBSSID, char* 
 // ============================================================
 void sniffer_cb(void* buf, wifi_promiscuous_pkt_type_t type) {
   if (type == WIFI_PKT_MISC) return;
+
+  // Count aggregate management/data arrivals even when packet staging is busy.
+  // The graph never affects packet selection, logging, wake-up or dwell.
+  if (CHANNEL_HEAT_ENABLED && (type == WIFI_PKT_MGMT || type == WIFI_PKT_DATA)) {
+    const wifi_promiscuous_pkt_t* observed = (const wifi_promiscuous_pkt_t*)buf;
+    countChannelHeat(observed->rx_ctrl.channel);
+  }
+
   if (packetPending) return;
 
   g_rxCount++;
@@ -1278,6 +1420,7 @@ void setup() {
   }
 
   initSniffer();
+  startChannelHeat();
 
   Serial.println("Mole AP sniffer started");
 }
@@ -1310,6 +1453,10 @@ void loop() {
 // ============================================================  
 
   unsigned long now = millis();
+
+  if (updateChannelHeat(now)) {
+    drawChannelHeat();
+  }
 
   if (currentFrame != lastDrawnFrame) {
     drawMole(currentFrame);
